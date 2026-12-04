@@ -130,6 +130,9 @@ class Heatpump : public ITPPacketReader {
       ITP_LOGW(HEATPUMP_TAG, "No response to enqueued heatpump packet!");
     }
   };
+
+  // Not all equipment seems to support runstate, track how many missed runstate responses so we can stop asking if it's unsupported.
+  uint8_t runstate_misses_ = 0;
 };
 
 }  // namespace itp_packet

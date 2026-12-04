@@ -127,24 +127,32 @@ Task Heatpump::do_connect() {
 // TODO: Lots of repetitive code here, it would be nice to use a sub-function, but co_await is making that tricky...
 
 Task Heatpump::do_update_queries() {
-  // Check cache first
-  std::optional<RunStateGetResponsePacket> runstate_res = sys_state_.check_heatpump_cache<RunStateGetResponsePacket>();
-  // If not in cache, try requesting from heatpump
-  if (!runstate_res) {
-    // Runstate
-    std::unique_ptr<RequestContext> runstate_req =
-        std::make_unique<RequestContext>(GetRequestPacket::get_runstate_instance());
-    runstate_res = co_await RequestAwaiter<RunStateGetResponsePacket, Heatpump>(std::move(runstate_req), *this);
 
-    // If we received it, cache it (cache will notify subscribed receivers)
-    if (runstate_res) {
-      ITP_LOGV(HEATPUMP_TAG, "Received %s", runstate_res->to_string().c_str());
-      sys_state_.cache_heatpump_packet(runstate_res.value());
+  // If we don't get a RunState response 5 times in a row, presume the equipment doesn't support it.
+  if (runstate_misses_ < 5) {
+    // Check cache first
+    std::optional<RunStateGetResponsePacket> runstate_res = sys_state_.check_heatpump_cache<RunStateGetResponsePacket>();
+    // If not in cache, try requesting from heatpump
+    if (!runstate_res) {
+      // Runstate
+      std::unique_ptr<RequestContext> runstate_req =
+          std::make_unique<RequestContext>(GetRequestPacket::get_runstate_instance());
+      runstate_res = co_await RequestAwaiter<RunStateGetResponsePacket, Heatpump>(std::move(runstate_req), *this);
+
+      // If we received it, cache it (cache will notify subscribed receivers)
+      if (runstate_res) {
+        ITP_LOGV(HEATPUMP_TAG, "Received %s", runstate_res->to_string().c_str());
+        runstate_misses_ = 0; // Reset in case we do miss one or two spurriously
+        sys_state_.cache_heatpump_packet(runstate_res.value());
+      } else {
+        ITP_LOGW(HEATPUMP_TAG, "Runstate Packet not received!");
+        if (runstate_misses_++ >=5){
+          ITP_LOGI(HEATPUMP_TAG, "Runstate Packet not received in (5) tries; probably not supported by heat pump.");
+        }
+      }
     } else {
-      ITP_LOGW(HEATPUMP_TAG, "Runstate Packet not received!");
+      ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", runstate_res->to_string().c_str());
     }
-  } else {
-    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", runstate_res->to_string().c_str());
   }
 
   // Settings & Status processed together for mode logic to work
