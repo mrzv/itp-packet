@@ -131,7 +131,8 @@ class Heatpump : public ITPPacketReader {
     }
   };
 
-  // Not all equipment seems to support runstate, track how many missed runstate responses so we can stop asking if it's unsupported.
+  // Not all equipment seems to support runstate, track how many missed runstate responses so we can stop asking if it's
+  // unsupported.
   uint8_t runstate_misses_ = 0;
 };
 

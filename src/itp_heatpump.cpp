@@ -127,11 +127,11 @@ Task Heatpump::do_connect() {
 // TODO: Lots of repetitive code here, it would be nice to use a sub-function, but co_await is making that tricky...
 
 Task Heatpump::do_update_queries() {
-
   // If we don't get a RunState response 5 times in a row, presume the equipment doesn't support it.
   if (runstate_misses_ < 5) {
     // Check cache first
-    std::optional<RunStateGetResponsePacket> runstate_res = sys_state_.check_heatpump_cache<RunStateGetResponsePacket>();
+    std::optional<RunStateGetResponsePacket> runstate_res =
+        sys_state_.check_heatpump_cache<RunStateGetResponsePacket>();
     // If not in cache, try requesting from heatpump
     if (!runstate_res) {
       // Runstate
@@ -142,12 +142,12 @@ Task Heatpump::do_update_queries() {
       // If we received it, cache it (cache will notify subscribed receivers)
       if (runstate_res) {
         ITP_LOGV(HEATPUMP_TAG, "Received %s", runstate_res->to_string().c_str());
-        runstate_misses_ = 0; // Reset in case we do miss one or two spurriously
+        runstate_misses_ = 0;  // Reset in case we do miss one or two spurriously
         sys_state_.cache_heatpump_packet(runstate_res.value());
       } else {
         runstate_misses_++;
         if (runstate_misses_ < 5) {
-          ITP_LOGW(HEATPUMP_TAG, "RunState Packet not received! (Attempt %i of 5)",runstate_misses_);
+          ITP_LOGW(HEATPUMP_TAG, "RunState Packet not received! (Attempt %i of 5)", runstate_misses_);
         } else {
           ITP_LOGI(HEATPUMP_TAG, "RunState Packet not received in (5) attempts; probably not supported by heat pump.");
         }
