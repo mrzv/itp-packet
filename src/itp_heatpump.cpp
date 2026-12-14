@@ -145,9 +145,11 @@ Task Heatpump::do_update_queries() {
         runstate_misses_ = 0; // Reset in case we do miss one or two spurriously
         sys_state_.cache_heatpump_packet(runstate_res.value());
       } else {
-        ITP_LOGW(HEATPUMP_TAG, "Runstate Packet not received!");
-        if (runstate_misses_++ >=5){
-          ITP_LOGI(HEATPUMP_TAG, "Runstate Packet not received in (5) tries; probably not supported by heat pump.");
+        runstate_misses_++;
+        if (runstate_misses_ < 5) {
+          ITP_LOGW(HEATPUMP_TAG, "RunState Packet not received! (Attempt %i of 5)",runstate_misses_);
+        } else {
+          ITP_LOGI(HEATPUMP_TAG, "RunState Packet not received in (5) attempts; probably not supported by heat pump.");
         }
       }
     } else {
