@@ -120,6 +120,10 @@ class CurrentTempGetResponsePacket : public Packet {
 
 class StatusGetResponsePacket : public Packet {
   static const int PLINDEX_COMPRESSOR_FREQUENCY = 3;
+  // Some units always report 0 in byte 3 and put the frequency here instead. Evidence so far is a single
+  // unit: byte 13 tracks the compressor (46 -> 30 while input watts fell 2815 -> 1675, and 0 whenever
+  // Operating is No). Unit and scale are unconfirmed; the values look like Hz.
+  static const int PLINDEX_COMPRESSOR_FREQUENCY_ALT = 13;
   static const int PLINDEX_OPERATING = 4;
   static const int PLINDEX_INPUT_WATTS = 5;   // and 6
   static const int PLINDEX_LIFETIME_KWH = 7;  // and 8
@@ -127,7 +131,12 @@ class StatusGetResponsePacket : public Packet {
   using Packet::Packet;
 
  public:
-  uint8_t get_compressor_frequency() const { return pkt_.get_payload_byte(PLINDEX_COMPRESSOR_FREQUENCY); }
+  // Compressor frequency, or 0 if stopped/unsupported. Reads byte 3; if that is 0, falls back to byte 13.
+  // (A unit that reports in byte 3 is never ignored, and a stopped compressor is 0 in both.)
+  uint8_t get_compressor_frequency() const {
+    const uint8_t primary = pkt_.get_payload_byte(PLINDEX_COMPRESSOR_FREQUENCY);
+    return primary != 0 ? primary : pkt_.get_payload_byte(PLINDEX_COMPRESSOR_FREQUENCY_ALT);
+  }
   bool get_operating() const { return pkt_.get_payload_byte(PLINDEX_OPERATING); }
   uint16_t get_input_watts() const {
     return pkt_.get_payload_byte(PLINDEX_INPUT_WATTS) << 8 | pkt_.get_payload_byte(PLINDEX_INPUT_WATTS + 1);
