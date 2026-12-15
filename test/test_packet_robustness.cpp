@@ -58,6 +58,19 @@ TEST(NanTemperatures, ScaleAEncoder) {
   EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(21.0f), 0xAA);
 }
 
+// Below 0 °C the encoder used to convert a negative float to an unsigned byte, which is undefined: built for ARM64,
+// every such temperature was encoded as 0x80 (0 °C)
+TEST(TempScaleA, EncodesTemperaturesBelowZero) {
+  EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(-0.5f), 0x7F);
+  EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(-10.0f), 0x6C);
+  EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(-63.5f), 0x01);
+  EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(-64.0f), 0x00);
+  for (int byte = 0x01; byte <= 0xFF; byte++) {
+    const float deg_c = ITPUtils::temp_scale_a_to_deg_c(byte);
+    EXPECT_EQ(ITPUtils::deg_c_to_temp_scale_a(deg_c), byte) << deg_c << " °C";
+  }
+}
+
 TEST(NanTemperatures, SettingsResponseKeepsItsTarget) {
   SettingsGetResponsePacket settings(get_response(GetCommand::SETTINGS));
   settings.set_target_temperature(21.0f);

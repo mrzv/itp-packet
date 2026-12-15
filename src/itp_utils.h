@@ -39,7 +39,9 @@ class ITPUtils {
     if (value > 63.5f)
       return 0xFF;
 
-    return (uint8_t) round(value * 2) + 128;
+    // Add the offset before narrowing: converting a negative float straight to an unsigned type is undefined, and
+    // every temperature below zero came out as 0x80 (0 °C) where that conversion saturates (seen on ARM64)
+    return (uint8_t) (lround(value * 2) + 128);
   }
 
   static float legacy_target_temp_to_deg_c(const uint8_t value) {
