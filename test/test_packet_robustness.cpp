@@ -2,7 +2,6 @@
 // NaN temperatures, and a thermostat request relayed to the heat pump. Build and run with test/run.sh.
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -110,33 +109,13 @@ TEST(StateUpload, DecodesTheThermostatTimestamp) {
   EXPECT_EQ(ts.tm_isdst, 0);
 }
 
-// A UART stand-in: bytes pushed to rx are what the library reads; everything it writes is kept in written.
-struct FakeUart : ITPByteProvider {
-  std::deque<uint8_t> rx;
-  std::vector<std::vector<uint8_t>> written;
-  bool echo_as_response = false;  // Act as a unit that answers every request with a response of the same command
-
-  size_t available() override { return rx.size(); }
-  bool read_byte(uint8_t *data) override { return read_array(data, 1); }
-  bool read_array(uint8_t *data, size_t len) override {
-    if (rx.size() < len)
-      return false;
-    for (size_t i = 0; i < len; i++) {
-      data[i] = rx.front();
-      rx.pop_front();
-    }
-    return true;
-  }
+// A unit that answers every request with a response of the same command
+struct EchoingUnit : itp_test::FakeUart {
   void write_array(const uint8_t *data, size_t len) override {
-    written.emplace_back(data, data + len);
-    if (echo_as_response) {
-      RawPacket response(static_cast<PacketType>(data[PACKET_HEADER_INDEX_PACKET_TYPE] + 0x20), 16);
-      response.set_payload_byte(0, data[PACKET_HEADER_SIZE]);
-      push(response);
-    }
-  }
-  void push(const RawPacket &packet) {
-    rx.insert(rx.end(), packet.get_bytes(), packet.get_bytes() + packet.get_length());
+    FakeUart::write_array(data, len);
+    RawPacket response(static_cast<PacketType>(data[PACKET_HEADER_INDEX_PACKET_TYPE] + 0x20), 16);
+    response.set_payload_byte(0, data[PACKET_HEADER_SIZE]);
+    push(response);
   }
 };
 
@@ -144,8 +123,8 @@ using ThermostatRelay = itp_test::ClockTest;
 
 // Without enhanced_mhk, a thermostat's 0xAB request goes to the heat pump and the 0xAB response must come back.
 TEST_F(ThermostatRelay, AbRequestGetsItsResponseBack) {
-  FakeUart heatpump_uart, thermostat_uart;
-  heatpump_uart.echo_as_response = true;
+  EchoingUnit heatpump_uart;
+  itp_test::FakeUart thermostat_uart;
   ITPSystemState state;
   Heatpump heatpump(&heatpump_uart, &state);
   Thermostat thermostat(&thermostat_uart, &heatpump, &state);

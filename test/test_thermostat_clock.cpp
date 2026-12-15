@@ -2,7 +2,6 @@
 // sent, so without a time source the timestamp has to stay zeroed. Build and run with test/run.sh.
 #include <cstdint>
 #include <ctime>
-#include <deque>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -14,6 +13,7 @@
 #include "itp_thermostat.h"
 
 using namespace itp_packet;
+using itp_test::FakeUart;
 using itp_test::now_ms;
 
 namespace {
@@ -22,28 +22,6 @@ namespace {
 const uint8_t PL_TIMESTAMP = 1;
 const uint8_t PL_HEAT_SETPOINT = 7;
 const uint8_t PL_FLAGS = 10;
-
-// A UART stand-in: bytes pushed to rx are what the library reads; everything it writes is kept in written.
-struct FakeUart : ITPByteProvider {
-  std::deque<uint8_t> rx;
-  std::vector<std::vector<uint8_t>> written;
-
-  size_t available() override { return rx.size(); }
-  bool read_byte(uint8_t *data) override { return read_array(data, 1); }
-  bool read_array(uint8_t *data, size_t len) override {
-    if (rx.size() < len)
-      return false;
-    for (size_t i = 0; i < len; i++) {
-      data[i] = rx.front();
-      rx.pop_front();
-    }
-    return true;
-  }
-  void write_array(const uint8_t *data, size_t len) override { written.emplace_back(data, data + len); }
-  void push(const RawPacket &packet) {
-    rx.insert(rx.end(), packet.get_bytes(), packet.get_bytes() + packet.get_length());
-  }
-};
 
 // The timestamp as the thermostat packs it
 uint32_t pack(uint32_t year, uint32_t mon, uint32_t day, uint32_t hour, uint32_t min, uint32_t sec) {
