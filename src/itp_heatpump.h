@@ -110,9 +110,11 @@ class Heatpump : public ITPPacketReader {
   uint32_t update_interval_ms_ = 6000;
 
   enum Poll : uint8_t { RUN = 1, SETTINGS = 2, STATUS = 4, TEMP = 8, ERRORS = 16, ZONES = 32 };
-  uint8_t pending_polls_ = 0;  // Remaining periodic reads
-  uint8_t readbacks_ = 0;      // Writes not yet covered by a read
+  uint8_t pending_polls_ = 0;   // Remaining periodic reads
+  uint8_t readbacks_ = 0;       // Writes not yet covered by a read
+  uint8_t readback_batch_ = 0;  // Snapshot to drain before repeating a type
   bool periodic_update_ = false;
+  bool readback_last_ = false;
   std::optional<uint32_t> poll_wait_since_;
   std::optional<size_t> requests_ahead_;  // Existing FIFO entries ahead of a reserved poll slot
 
@@ -120,6 +122,7 @@ class Heatpump : public ITPPacketReader {
 
   void schedule_updates_();
   void invalidate_after_write_(const RawPacket &request);
+  bool poll_readback_();
   bool poll_next_(uint8_t due);
   template<class Response> bool poll_if_due_(uint8_t poll, GetRequestPacket &(*request)());
   template<class Response> Task poll_(GetRequestPacket &request);

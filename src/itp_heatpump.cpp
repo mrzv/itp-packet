@@ -192,8 +192,22 @@ void Heatpump::schedule_updates_() {
     readbacks_ &= ~ZONES;
   }
 
-  if (!readbacks_ || !poll_next_(readbacks_))
-    poll_next_(pending_polls_);
+  // Allow one priority readback between periodic reads, without restarting the batch on every write.
+  if (!readback_last_ && readbacks_ && poll_readback_()) {
+    readback_last_ = pending_polls_ != 0;
+  } else {
+    readback_last_ = false;
+    if (!poll_next_(pending_polls_) && readbacks_)
+      poll_readback_();
+  }
+}
+
+bool Heatpump::poll_readback_() {
+  // Finish the previous set before taking new writes, so repeated settings changes can't starve zones.
+  if (readback_batch_ && poll_next_(readback_batch_ & readbacks_))
+    return true;
+  readback_batch_ = readbacks_;
+  return readback_batch_ && poll_next_(readback_batch_);
 }
 
 bool Heatpump::poll_next_(uint8_t due) {
@@ -210,6 +224,7 @@ template<class Response> bool Heatpump::poll_if_due_(uint8_t poll, GetRequestPac
     return false;
   pending_polls_ &= ~poll;
   readbacks_ &= ~poll;
+  readback_batch_ &= ~poll;
   if (auto cached = sys_state_.check_heatpump_cache<Response>()) {
     ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", cached->to_string().c_str());
     return false;

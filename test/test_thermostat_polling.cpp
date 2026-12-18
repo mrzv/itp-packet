@@ -164,6 +164,21 @@ TEST_F(ThermostatPolling, FilterAndZoneWritesRefreshOnlyTheirOwnValues) {
   EXPECT_EQ(unit.reads(GetCommand::CURRENT_TEMP), 0);
 }
 
+TEST_F(ThermostatPolling, RepeatedSettingsWritesLeaveRoomForZoneConfirmation) {
+  pump.enable_zones();
+  ASSERT_TRUE(pump.set_zone_active(0));
+  ASSERT_TRUE(pump.send_command(ClimateCommand().power(true)));
+  for (int i = 0; i < 100; ++i) {
+    const int reads = unit.reads(GetCommand::SETTINGS);
+    run(10);
+    if (unit.reads(GetCommand::SETTINGS) > reads) {
+      ASSERT_TRUE(pump.send_command(ClimateCommand().power(reads % 2)));
+    }
+  }
+  EXPECT_GT(unit.reads(GetCommand::SETTINGS), 2);
+  EXPECT_EQ(unit.reads(GetCommand::ZONE_STATE), 1);
+}
+
 TEST_F(ThermostatPolling, DisablingZonesDuringAnUpdateCancelsThePendingZoneRead) {
   pump.enable_zones();
   now_ms = 6100;
@@ -209,6 +224,15 @@ TEST_F(ThermostatPolling, TruncatedFrameCannotBlockCommandsOrStarvePollingAcross
   run(3000);
   EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
   EXPECT_GT(unit.reads(GetCommand::SETTINGS), 0);
+}
+
+TEST_F(ThermostatPolling, RepeatedWritesDoNotPostponePeriodicReadsIndefinitely) {
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_TRUE(pump.send_command(ClimateCommand().power(i % 2)));
+    run(100);
+  }
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
+  EXPECT_GT(unit.reads(GetCommand::CURRENT_TEMP), 0);
 }
 
 }  // namespace
