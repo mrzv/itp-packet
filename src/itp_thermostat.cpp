@@ -153,6 +153,10 @@ RawPacket Thermostat::adjust_mhk_temperature(RawPacket &raw_pkt) {
   if (raw_pkt.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST) &&
       raw_pkt.get_command() == static_cast<uint8_t>(SetCommand::REMOTE_TEMPERATURE)) {
     RemoteTemperatureSetRequestPacket temp_pkt = RemoteTemperatureSetRequestPacket(std::move(raw_pkt));
+    if (temp_pkt.get_use_internal_temperature()) {
+      // No temperature in this request, and setting one would turn it into a room temperature
+      return temp_pkt.raw_packet();
+    }
     ITP_LOGV(THERMOSTAT_TAG, "Adjusting MHK temp from %f", temp_pkt.get_remote_temperature());
     temp_pkt.set_remote_temperature(mhk_temp_to_actual(temp_pkt.get_remote_temperature()));
     ITP_LOGV(THERMOSTAT_TAG, "Adjusted MHK temp to %f", temp_pkt.get_remote_temperature());
@@ -162,6 +166,10 @@ RawPacket Thermostat::adjust_mhk_temperature(RawPacket &raw_pkt) {
   else if (raw_pkt.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST) &&
            raw_pkt.get_command() == static_cast<uint8_t>(SetCommand::SETTINGS)) {
     SettingsSetRequestPacket temp_pkt = SettingsSetRequestPacket(std::move(raw_pkt));
+    if (!(temp_pkt.get_flags() & 0x04)) {
+      // No target temperature in this request (e.g. only the fan), and setting one would add it
+      return temp_pkt.raw_packet();
+    }
     ITP_LOGV(THERMOSTAT_TAG, "Adjusting MHK temp from %f", temp_pkt.get_target_temp());
     temp_pkt.set_target_temperature(mhk_temp_to_actual(temp_pkt.get_target_temp()));
     ITP_LOGV(THERMOSTAT_TAG, "Adjusted MHK temp to %f", temp_pkt.get_target_temp());
