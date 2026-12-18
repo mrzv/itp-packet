@@ -148,6 +148,29 @@ void Thermostat::write_raw_packet_(const RawPacket &packet_to_send) const {
   byte_provider_.write_array(packet_to_send.get_bytes(), packet_to_send.get_length());
 }
 
+// The PAC-SDW01 pads these GETs to 16 payload bytes. Use the same one-byte form as our own polls on the
+// heat pump link, saving 15 bytes (about 69 ms at 2400 baud, 8E1). Never strip parameters or change a variant header.
+void Thermostat::compact_get_(RawPacket &request) {
+  static constexpr uint8_t header[] = {BYTE_CONTROL, static_cast<uint8_t>(PacketType::GET_REQUEST), 0x01, 0x30, 16};
+  static constexpr uint8_t padding[15] = {};
+  if (request.get_length() != 22 || std::memcmp(request.get_bytes(), header, sizeof(header)) != 0 ||
+      std::memcmp(request.get_payload_bytes(1), padding, sizeof(padding)) != 0)
+    return;
+
+  const uint8_t command = request.get_command();
+  switch (static_cast<GetCommand>(command)) {
+    case GetCommand::SETTINGS:
+    case GetCommand::CURRENT_TEMP:
+    case GetCommand::ERROR_INFO:
+    case GetCommand::RUN_STATE:
+      request = RawPacket(PacketType::GET_REQUEST, 1);
+      request.set_payload_byte(0, command);
+      break;
+    default:
+      break;
+  }
+}
+
 RawPacket Thermostat::adjust_mhk_temperature(RawPacket &raw_pkt) {
   // Set Remote
   if (raw_pkt.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST) &&

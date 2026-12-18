@@ -43,6 +43,8 @@ class Thermostat : public ITPPacketReader {
     sys_state_.cache_thermostat_packet(typed_request);
     ITP_LOGD(THERMOSTAT_TAG, "Receiving from thermostat %s", typed_request.to_string().c_str());
     std::unique_ptr<RequestContext> req = std::make_unique<RequestContext>(typed_request);
+    if constexpr (std::is_same_v<RequestType, GetRequestPacket>)
+      compact_get_(req->request.raw_packet());
 
     std::optional<ResponseType> response_pkt =
         co_await RequestAwaiter<ResponseType, Heatpump>(std::move(req), connected_heatpump_);
@@ -78,6 +80,7 @@ class Thermostat : public ITPPacketReader {
   RawPacket adjust_mhk_temperature(RawPacket &raw_pkt);
 
   void write_raw_packet_(const RawPacket &packet_to_send) const;
+  static void compact_get_(RawPacket &request);
 
   RawPacket keep_adapter_setpoint(RawPacket &raw_pkt);
 

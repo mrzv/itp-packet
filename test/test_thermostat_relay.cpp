@@ -65,34 +65,66 @@ class ThermostatToHeatpump : public itp_test::ClockTest {
 
   // Lets both sides run until something has been written to the thermostat, or for five seconds of their time
   void run_until_the_thermostat_is_answered() {
-    for (now_ms = 0; now_ms < 5000 && thermostat_uart.written.empty(); now_ms += 10) {
+    for (uint32_t end = now_ms + 5000; now_ms < end && thermostat_uart.written.empty(); now_ms += 10) {
       thermostat.loop();
       heatpump.loop();
     }
   }
 
-  bool reached_the_heatpump(const char *text) const {
+  void expect_relay(const RawPacket &request, const RawPacket &expected) {
+    heatpump_uart.written.clear();
+    thermostat_uart.written.clear();
+    thermostat_uart.push(request);
+    run_until_the_thermostat_is_answered();
+
     const auto &written = heatpump_uart.written;
-    return std::find(written.begin(), written.end(), bytes_of(text)) != written.end();
+    const std::vector<uint8_t> bytes(expected.get_bytes(), expected.get_bytes() + expected.get_length());
+    EXPECT_NE(std::find(written.begin(), written.end(), bytes), written.end()) << request.to_string();
+    EXPECT_FALSE(thermostat_uart.written.empty()) << "nothing was sent back to the thermostat";
   }
 };
 
 }  // namespace
 
-TEST_F(ThermostatToHeatpump, GetRequestReachesTheHeatpumpAndItsResponseComesBack) {
-  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
-  run_until_the_thermostat_is_answered();
-
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
-  ASSERT_FALSE(thermostat_uart.written.empty()) << "nothing was sent back to the thermostat";
+TEST_F(ThermostatToHeatpump, PaddedSettingsGetIsShortenedAndItsResponseComesBackUnchanged) {
+  expect_relay(frame(SETTINGS_GET_REQUEST), frame("[FC.42.01.30.01]02 8A"));
+  ASSERT_EQ(thermostat_uart.written.size(), 1u);
   EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SETTINGS_RESPONSE));
 }
 
-TEST_F(ThermostatToHeatpump, SetRequestReachesTheHeatpumpAndItsResponseComesBack) {
-  thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
-  run_until_the_thermostat_is_answered();
+TEST_F(ThermostatToHeatpump, OnlyKnownZeroPaddedGetsAreShortened) {
+  for (GetCommand command :
+       {GetCommand::SETTINGS, GetCommand::CURRENT_TEMP, GetCommand::ERROR_INFO, GetCommand::RUN_STATE}) {
+    RawPacket padded(PacketType::GET_REQUEST, 16);
+    padded.set_payload_byte(0, static_cast<uint8_t>(command));
+    RawPacket compact(PacketType::GET_REQUEST, 1);
+    compact.set_payload_byte(0, static_cast<uint8_t>(command));
+    expect_relay(padded, compact);
+    expect_relay(compact, compact);
 
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_SET_REQUEST));
-  ASSERT_FALSE(thermostat_uart.written.empty()) << "nothing was sent back to the thermostat";
+    for (uint8_t i = 1; i < 16; i++) {
+      RawPacket extended = padded;
+      extended.set_payload_byte(i, 1);
+      expect_relay(extended, extended);
+    }
+  }
+}
+
+TEST_F(ThermostatToHeatpump, OtherCommandsHeadersAndLengthsArePassedThrough) {
+  for (uint8_t command : {0x06, 0x15, 0xA9, 0xFF}) {
+    RawPacket request(PacketType::GET_REQUEST, 16);
+    request.set_payload_byte(0, command);
+    expect_relay(request, request);
+  }
+  auto variant = frame("[FC.42.01.31.10]02.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00 7A");
+  expect_relay(variant, variant);
+  RawPacket shorter(PacketType::GET_REQUEST, 15);
+  shorter.set_payload_byte(0, static_cast<uint8_t>(GetCommand::SETTINGS));
+  expect_relay(shorter, shorter);
+}
+
+TEST_F(ThermostatToHeatpump, SetRequestReachesTheHeatpumpAndItsResponseComesBack) {
+  expect_relay(frame(SETTINGS_SET_REQUEST), frame(SETTINGS_SET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 1u);
   EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
 }
