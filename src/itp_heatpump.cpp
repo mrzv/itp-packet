@@ -85,7 +85,9 @@ void Heatpump::loop() {
   } else if (!request_queue_.empty()) {
     // Otherwise if there's a request in the queue, pop and send.
     current_request_ctx_ = std::move(request_queue_.front());
-    request_queue_.pop();  // Pop empty pointer (we're holding it in current_request_ctx_ now)
+    request_queue_.pop_front();
+    if (requests_ahead_ && *requests_ahead_)
+      --*requests_ahead_;
 
     // The heat pump only speaks when spoken to, so anything already waiting was meant for an earlier request.
     if (size_t discarded = discard_pending_bytes()) {
@@ -97,7 +99,7 @@ void Heatpump::loop() {
   }
 }
 
-void Heatpump::enqueue_request(std::unique_ptr<RequestContext> req) { request_queue_.push(std::move(req)); }
+void Heatpump::enqueue_request(std::unique_ptr<RequestContext> req) { request_queue_.push_back(std::move(req)); }
 
 Task Heatpump::do_connect() {
   // Send connect packet
@@ -138,15 +140,21 @@ void Heatpump::schedule_updates_() {
   if (!pending_polls_)
     return;
 
-  // Give the thermostat time to finish a frame, but do not wait forever for a missing byte.
-  if (thermostat_ && thermostat_->input_pending()) {
+  // Heatpump::loop can run before Thermostat::loop. Yield to incoming frames and queued work, but
+  // reserve a slot after 350 ms so a truncated frame or a continuous stream can't starve polling.
+  if (!requests_ahead_ && (!request_queue_.empty() || (thermostat_ && thermostat_->input_pending()))) {
     if (!poll_wait_since_)
       poll_wait_since_ = now;
     if (now - *poll_wait_since_ < 350)
       return;
+    requests_ahead_ = request_queue_.size();
   }
+  if (requests_ahead_ && *requests_ahead_)
+    return;
+  requests_ahead_.reset();
   poll_wait_since_.reset();
 
+  // Earlier requests may have populated the cache while we waited.
   if (runstate_misses_ >= 5)
     pending_polls_ &= ~RUN;
   if (!zones_enabled_)
@@ -173,6 +181,11 @@ template<class Response> bool Heatpump::poll_if_due_(uint8_t poll, GetRequestPac
     return false;
   }
   hp_task_ = poll_<Response>(request());
+  // The awaiter appends to the FIFO. Any other entries arrived after we reserved this slot.
+  if (request_queue_.size() > 1) {
+    request_queue_.push_front(std::move(request_queue_.back()));
+    request_queue_.pop_back();
+  }
   return true;
 }
 

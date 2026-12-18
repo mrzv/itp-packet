@@ -5,7 +5,7 @@
 #include "itp_systemstate.h"
 #include <coroutine>
 #include <expected>
-#include <queue>
+#include <deque>
 #include <optional>
 #include <memory>
 #include <variant>
@@ -96,7 +96,7 @@ class Heatpump : public ITPPacketReader {
   friend class Thermostat;
   const ITPPacketReader *thermostat_ = nullptr;  // Non-owning; registered for the thermostat's lifetime
 
-  std::queue<std::unique_ptr<RequestContext>> request_queue_;
+  std::deque<std::unique_ptr<RequestContext>> request_queue_;
   Task hp_task_;  // Currently running task (for connecting and getting updates)
   std::unique_ptr<RequestContext> current_request_ctx_ = nullptr;  // Currently in-flight request to heatpump
   uint32_t update_completed_millis_ = 0;
@@ -113,6 +113,7 @@ class Heatpump : public ITPPacketReader {
   uint8_t pending_polls_ = 0;  // Remaining periodic reads
   bool periodic_update_ = false;
   std::optional<uint32_t> poll_wait_since_;
+  std::optional<size_t> requests_ahead_;  // Existing FIFO entries ahead of a reserved poll slot
 
   void write_raw_packet_(const RawPacket &packet_to_send) const;  // Write out packet to heatpump UART
 

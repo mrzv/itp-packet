@@ -76,6 +76,18 @@ TEST_F(ThermostatPolling, SplitThermostatFrameGetsTheNextSlot) {
   EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
 }
 
+TEST_F(ThermostatPolling, ThermostatReadAtTheYieldLimitStillReplacesThePoll) {
+  now_ms = 6100;
+  const auto &request = GetRequestPacket::get_runstate_instance().raw_packet();
+  wall.push(request.get_bytes(), PACKET_HEADER_SIZE);
+  run(340);
+  wall.push(request.get_bytes() + PACKET_HEADER_SIZE, request.get_length() - PACKET_HEADER_SIZE);
+  run(500);
+  EXPECT_EQ(wall.written.size(), 1u);
+  EXPECT_EQ(unit.reads(GetCommand::RUN_STATE), 1);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
+}
+
 TEST_F(ThermostatPolling, ConstantThermostatTrafficLeavesRoomForPeriodicReads) {
   for (int i = 0; i < 300; ++i)
     wall.push(GetRequestPacket::get_functions_1_instance().raw_packet());
