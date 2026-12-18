@@ -63,6 +63,29 @@ class ThermostatPolling : public itp_test::ClockTest {
   }
 };
 
+TEST_F(ThermostatPolling, SplitThermostatFrameGetsTheNextSlot) {
+  now_ms = 6100;  // The first periodic update is due
+  const auto &request = GetRequestPacket::get_functions_1_instance().raw_packet();
+  wall.push(request.get_bytes(), PACKET_HEADER_SIZE);
+  run(100);  // First unread UART bytes, then a partial frame in the parser
+  wall.push(request.get_bytes() + PACKET_HEADER_SIZE, request.get_length() - PACKET_HEADER_SIZE);
+  run(500);
+  ASSERT_FALSE(unit.written.empty());
+  EXPECT_EQ(unit.written.front()[PACKET_HEADER_SIZE], static_cast<uint8_t>(GetCommand::FUNCTIONS_1));
+  EXPECT_EQ(wall.written.size(), 1u);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
+}
+
+TEST_F(ThermostatPolling, ConstantThermostatTrafficLeavesRoomForPeriodicReads) {
+  for (int i = 0; i < 300; ++i)
+    wall.push(GetRequestPacket::get_functions_1_instance().raw_packet());
+  now_ms = 6100;
+  run(3000);
+  EXPECT_GT(wall.written.size(), 50u);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
+  EXPECT_GT(unit.reads(GetCommand::ERROR_INFO), 0);
+}
+
 TEST_F(ThermostatPolling, ThermostatArrivingDuringAPollDoesNotWaitForAnotherPoll) {
   now_ms = 6100;
   run(10);  // A poll is awaiting its response
@@ -90,6 +113,18 @@ TEST_F(ThermostatPolling, UnsupportedRunStateStopsAtFiveMissesEvenWithFilterRese
   run(10000);
   EXPECT_EQ(unit.reads(GetCommand::RUN_STATE), 5);
   EXPECT_GT(unit.reads(GetCommand::STATUS), 5);
+}
+
+TEST_F(ThermostatPolling, TruncatedFrameCannotBlockCommandsOrStarvePollingAcrossClockWrap) {
+  now_ms = UINT32_MAX - 150;
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet().get_bytes(), PACKET_HEADER_SIZE);
+  ASSERT_TRUE(pump.send_command(ClimateCommand().power(true)));
+  run(100);
+  ASSERT_FALSE(unit.written.empty());
+  EXPECT_EQ(unit.written.front()[PACKET_HEADER_INDEX_PACKET_TYPE], static_cast<uint8_t>(PacketType::SET_REQUEST));
+  run(3000);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
+  EXPECT_GT(unit.reads(GetCommand::SETTINGS), 0);
 }
 
 }  // namespace

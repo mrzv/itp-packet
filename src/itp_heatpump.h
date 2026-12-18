@@ -93,6 +93,8 @@ class Heatpump : public ITPPacketReader {
  private:
   ITPByteProvider &byte_provider_;  // UART for Heatpump
   ITPSystemState &sys_state_;       // System cache / notifier
+  friend class Thermostat;
+  const ITPPacketReader *thermostat_ = nullptr;  // Non-owning; registered for the thermostat's lifetime
 
   std::queue<std::unique_ptr<RequestContext>> request_queue_;
   Task hp_task_;  // Currently running task (for connecting and getting updates)
@@ -110,6 +112,7 @@ class Heatpump : public ITPPacketReader {
   enum Poll : uint8_t { RUN = 1, SETTINGS = 2, STATUS = 4, TEMP = 8, ERRORS = 16, ZONES = 32 };
   uint8_t pending_polls_ = 0;  // Remaining periodic reads
   bool periodic_update_ = false;
+  std::optional<uint32_t> poll_wait_since_;
 
   void write_raw_packet_(const RawPacket &packet_to_send) const;  // Write out packet to heatpump UART
 

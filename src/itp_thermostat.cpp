@@ -6,7 +6,14 @@ namespace itp_packet {
 static const tm FALLBACK_CLOCK_PLACEHOLDER = {.tm_mday = 1, .tm_mon = 0, .tm_year = 124};
 
 Thermostat::Thermostat(ITPByteProvider *byte_provider, Heatpump *connected_heatpump, ITPSystemState *sys_state)
-    : ITPPacketReader(byte_provider, "Thermostat"), connected_heatpump_{*connected_heatpump}, sys_state_{*sys_state} {}
+    : ITPPacketReader(byte_provider, "Thermostat"), connected_heatpump_{*connected_heatpump}, sys_state_{*sys_state} {
+  connected_heatpump_.thermostat_ = this;
+}
+
+Thermostat::~Thermostat() {
+  if (connected_heatpump_.thermostat_ == this)
+    connected_heatpump_.thermostat_ = nullptr;
+}
 
 void Thermostat::loop() {
   if (in_flight_request_.is_running()) {

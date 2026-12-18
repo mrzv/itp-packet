@@ -138,6 +138,15 @@ void Heatpump::schedule_updates_() {
   if (!pending_polls_)
     return;
 
+  // Give the thermostat time to finish a frame, but do not wait forever for a missing byte.
+  if (thermostat_ && thermostat_->input_pending()) {
+    if (!poll_wait_since_)
+      poll_wait_since_ = now;
+    if (now - *poll_wait_since_ < 350)
+      return;
+  }
+  poll_wait_since_.reset();
+
   if (runstate_misses_ >= 5)
     pending_polls_ &= ~RUN;
   if (!zones_enabled_)

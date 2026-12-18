@@ -27,6 +27,9 @@ class ITPPacketReader {
   ITPPacketReader(ITPByteProvider *byte_provider, const char *log_name)
       : byte_provider_{*byte_provider}, log_name_{log_name} {}
 
+  // A header may already be in the parser even when the UART is momentarily empty.
+  bool input_pending() const { return buffer_position_ != 0 || byte_provider_.available() != 0; }
+
  protected:
   ITPByteProvider &byte_provider_;
   uint8_t packet_buffer_[PACKET_MAX_SIZE];

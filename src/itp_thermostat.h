@@ -17,6 +17,7 @@ static constexpr char THERMOSTAT_TAG[] = "mitsubishi_itp.thermostat";
 class Thermostat : public ITPPacketReader {
  public:
   Thermostat(ITPByteProvider *byte_provider, Heatpump *connected_heatpump, ITPSystemState *sys_state);
+  ~Thermostat();
   void loop();
 
   void intercept_remote_temperatures(bool do_intercept) { intercept_remote_temp_ = do_intercept; };
