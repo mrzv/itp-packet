@@ -41,9 +41,8 @@ void Heatpump::loop() {
   // If we're connected, periodically ask for updates
   if (!connected_ && !hp_task_.is_running()) {
     hp_task_ = do_connect();
-  } else if (connected_ && !hp_task_.is_running() && itp_millis() - update_completed_millis_ > update_interval_ms_) {
-    ITP_LOGD(HEATPUMP_TAG, "Starting new update_task");
-    hp_task_ = do_update_queries();
+  } else if (connected_ && !current_request_ctx_ && !hp_task_.is_running()) {
+    schedule_updates_();
   }
 
   if (current_request_ctx_) {
@@ -124,126 +123,72 @@ Task Heatpump::do_connect() {
   }
 }
 
-// TODO: Lots of repetitive code here, it would be nice to use a sub-function, but co_await is making that tricky...
+void Heatpump::schedule_updates_() {
+  const uint32_t now = itp_millis();
+  if (periodic_update_ && !pending_polls_) {
+    periodic_update_ = false;
+    update_completed_millis_ = now;
+  }
+  if (!periodic_update_ && now - update_completed_millis_ > update_interval_ms_) {
+    periodic_update_ = true;
+    pending_polls_ = RUN | SETTINGS | STATUS | TEMP | ERRORS;
+    if (zones_enabled_)
+      pending_polls_ |= ZONES;
+  }
+  if (!pending_polls_)
+    return;
 
-Task Heatpump::do_update_queries() {
-  // If we don't get a RunState response 5 times in a row, presume the equipment doesn't support it.
-  if (runstate_misses_ < 5) {
-    // Check cache first
-    std::optional<RunStateGetResponsePacket> runstate_res =
-        sys_state_.check_heatpump_cache<RunStateGetResponsePacket>();
-    // If not in cache, try requesting from heatpump
-    if (!runstate_res) {
-      // Runstate
-      std::unique_ptr<RequestContext> runstate_req =
-          std::make_unique<RequestContext>(GetRequestPacket::get_runstate_instance());
-      runstate_res = co_await RequestAwaiter<RunStateGetResponsePacket, Heatpump>(std::move(runstate_req), *this);
+  if (runstate_misses_ >= 5)
+    pending_polls_ &= ~RUN;
+  if (!zones_enabled_)
+    pending_polls_ &= ~ZONES;
 
-      // If we received it, cache it (cache will notify subscribed receivers)
-      if (runstate_res) {
-        ITP_LOGV(HEATPUMP_TAG, "Received %s", runstate_res->to_string().c_str());
-        runstate_misses_ = 0;  // Reset in case we do miss one or two spurriously
-        sys_state_.cache_heatpump_packet(runstate_res.value());
-      } else {
-        runstate_misses_++;
-        if (runstate_misses_ < 5) {
-          ITP_LOGW(HEATPUMP_TAG, "RunState Packet not received! (Attempt %i of 5)", runstate_misses_);
-        } else {
-          ITP_LOGI(HEATPUMP_TAG, "RunState Packet not received in (5) attempts; probably not supported by heat pump.");
-        }
-      }
+  poll_next_(pending_polls_);
+}
+
+bool Heatpump::poll_next_(uint8_t due) {
+  return poll_if_due_<RunStateGetResponsePacket>(due & RUN, GetRequestPacket::get_runstate_instance) ||
+         poll_if_due_<SettingsGetResponsePacket>(due & SETTINGS, GetRequestPacket::get_settings_instance) ||
+         poll_if_due_<StatusGetResponsePacket>(due & STATUS, GetRequestPacket::get_status_instance) ||
+         poll_if_due_<CurrentTempGetResponsePacket>(due & TEMP, GetRequestPacket::get_current_temp_instance) ||
+         poll_if_due_<ErrorStateGetResponsePacket>(due & ERRORS, GetRequestPacket::get_error_info_instance) ||
+         poll_if_due_<ZoneGetResponsePacket>(due & ZONES, GetRequestPacket::get_zone_instance);
+}
+
+template<class Response> bool Heatpump::poll_if_due_(uint8_t poll, GetRequestPacket &(*request)()) {
+  if (!poll)
+    return false;
+  pending_polls_ &= ~poll;
+  if (auto cached = sys_state_.check_heatpump_cache<Response>()) {
+    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", cached->to_string().c_str());
+    return false;
+  }
+  hp_task_ = poll_<Response>(request());
+  return true;
+}
+
+template<class Response> Task Heatpump::poll_(GetRequestPacket &request) {
+  auto req = std::make_unique<RequestContext>(request);
+  auto response = co_await RequestAwaiter<Response, Heatpump>(std::move(req), *this);
+  if constexpr (std::is_same_v<Response, RunStateGetResponsePacket>) {
+    if (response) {
+      runstate_misses_ = 0;
+    } else if (++runstate_misses_ < 5) {
+      ITP_LOGW(HEATPUMP_TAG, "RunState Packet not received! (Attempt %i of 5)", runstate_misses_);
     } else {
-      ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", runstate_res->to_string().c_str());
+      ITP_LOGI(HEATPUMP_TAG, "RunState Packet not received in (5) attempts; probably not supported by heat pump.");
+    }
+  } else if (!response) {
+    if constexpr (std::is_same_v<Response, ZoneGetResponsePacket>) {
+      ITP_LOGI(HEATPUMP_TAG, "Zone info packet not received (may not be supported).");
+    } else {
+      ITP_LOGW(HEATPUMP_TAG, "No response to GET %02X", request.raw_packet().get_command());
     }
   }
-
-  // Settings & Status processed together for mode logic to work
-  std::optional<SettingsGetResponsePacket> settings_res = sys_state_.check_heatpump_cache<SettingsGetResponsePacket>();
-  if (!settings_res) {
-    std::unique_ptr<RequestContext> settings_req =
-        std::make_unique<RequestContext>(GetRequestPacket::get_settings_instance());
-    settings_res = co_await RequestAwaiter<SettingsGetResponsePacket, Heatpump>(std::move(settings_req), *this);
-
-    if (settings_res) {
-      ITP_LOGV(HEATPUMP_TAG, "Received %s", settings_res->to_string().c_str());
-      sys_state_.cache_heatpump_packet(settings_res.value());
-    } else {
-      ITP_LOGW(HEATPUMP_TAG, "Settings Packet not received!");
-    }
-  } else {
-    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", settings_res->to_string().c_str());
+  if (response) {
+    ITP_LOGV(HEATPUMP_TAG, "Received %s", response->to_string().c_str());
+    sys_state_.cache_heatpump_packet(*response);
   }
-
-  std::optional<StatusGetResponsePacket> status_res = sys_state_.check_heatpump_cache<StatusGetResponsePacket>();
-  if (!status_res) {
-    std::unique_ptr<RequestContext> status_req =
-        std::make_unique<RequestContext>(GetRequestPacket::get_status_instance());
-    status_res = co_await RequestAwaiter<StatusGetResponsePacket, Heatpump>(std::move(status_req), *this);
-    if (status_res) {
-      ITP_LOGV(HEATPUMP_TAG, "Received %s", status_res->to_string().c_str());
-      sys_state_.cache_heatpump_packet(status_res.value());
-    } else {
-      ITP_LOGW(HEATPUMP_TAG, "Status Packet not received!");
-    }
-  } else {
-    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", status_res->to_string().c_str());
-  }
-
-  // Current temp
-  std::optional<CurrentTempGetResponsePacket> temp_res =
-      sys_state_.check_heatpump_cache<CurrentTempGetResponsePacket>();
-  if (!temp_res) {
-    std::unique_ptr<RequestContext> temp_req =
-        std::make_unique<RequestContext>(GetRequestPacket::get_current_temp_instance());
-    temp_res = co_await RequestAwaiter<CurrentTempGetResponsePacket, Heatpump>(std::move(temp_req), *this);
-
-    if (temp_res) {
-      ITP_LOGV(HEATPUMP_TAG, "Received %s", temp_res->to_string().c_str());
-      sys_state_.cache_heatpump_packet(temp_res.value());
-    } else {
-      ITP_LOGW(HEATPUMP_TAG, "Current Temperature Packet not received!");
-    }
-  } else {
-    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", temp_res->to_string().c_str());
-  }
-
-  // Error Info
-  std::optional<ErrorStateGetResponsePacket> error_res = sys_state_.check_heatpump_cache<ErrorStateGetResponsePacket>();
-  if (!error_res) {
-    std::unique_ptr<RequestContext> error_req =
-        std::make_unique<RequestContext>(GetRequestPacket::get_error_info_instance());
-    error_res = co_await RequestAwaiter<ErrorStateGetResponsePacket, Heatpump>(std::move(error_req), *this);
-
-    if (error_res) {
-      ITP_LOGV(HEATPUMP_TAG, "Received %s", error_res->to_string().c_str());
-      sys_state_.cache_heatpump_packet(error_res.value());
-    } else {
-      ITP_LOGW(HEATPUMP_TAG, "Error Info Packet not received!");
-    }
-  } else {
-    ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", error_res->to_string().c_str());
-  }
-
-  // Zones (may not work on all units)
-  if (zones_enabled_) {
-    std::optional<ZoneGetResponsePacket> zone_res = sys_state_.check_heatpump_cache<ZoneGetResponsePacket>();
-    if (!zone_res) {
-      std::unique_ptr<RequestContext> zone_req =
-          std::make_unique<RequestContext>(GetRequestPacket::get_zone_instance());
-      zone_res = co_await RequestAwaiter<ZoneGetResponsePacket, Heatpump>(std::move(zone_req), *this);
-
-      if (zone_res) {
-        ITP_LOGV(HEATPUMP_TAG, "Received %s", zone_res->to_string().c_str());
-        sys_state_.cache_heatpump_packet(zone_res.value());
-      } else {
-        ITP_LOGI(HEATPUMP_TAG, "Zone info packet not received (may not be supported).");
-      }
-    } else {
-      ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", zone_res->to_string().c_str());
-    }
-  }
-
-  update_completed_millis_ = itp_millis();
 }
 
 void Heatpump::write_raw_packet_(const RawPacket &packet_to_send) const {

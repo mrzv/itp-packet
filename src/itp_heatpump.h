@@ -105,13 +105,18 @@ class Heatpump : public ITPPacketReader {
 
   bool zones_enabled_ = false;
 
-  // Interval at which the Heatpump class will generate it own update queries to the heatpump (if the case isn't
-  // newer)
   uint32_t update_interval_ms_ = 6000;
+
+  enum Poll : uint8_t { RUN = 1, SETTINGS = 2, STATUS = 4, TEMP = 8, ERRORS = 16, ZONES = 32 };
+  uint8_t pending_polls_ = 0;  // Remaining periodic reads
+  bool periodic_update_ = false;
 
   void write_raw_packet_(const RawPacket &packet_to_send) const;  // Write out packet to heatpump UART
 
-  Task do_update_queries();  // Creates and enqueues Awaiters, and then processes the results
+  void schedule_updates_();
+  bool poll_next_(uint8_t due);
+  template<class Response> bool poll_if_due_(uint8_t poll, GetRequestPacket &(*request)());
+  template<class Response> Task poll_(GetRequestPacket &request);
   Task do_connect();
 
   // Tasks for currently-in-flight-commands (held so that the coroutine frame lives)
