@@ -117,6 +117,31 @@ TEST_F(ThermostatPolling, ThermostatArrivingDuringAPollDoesNotWaitForAnotherPoll
   EXPECT_EQ(wall.written.size(), 1u);
 }
 
+TEST_F(ThermostatPolling, FreshReadsReplaceBackgroundPollsButNeverThermostatRequests) {
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet());
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet());
+  wall.push(GetRequestPacket::get_runstate_instance().raw_packet());
+  wall.push(GetRequestPacket::get_current_temp_instance().raw_packet());
+  wall.push(GetRequestPacket::get_error_info_instance().raw_packet());
+  wall.push(GetRequestPacket::get_status_instance().raw_packet());
+  run(7000);
+  EXPECT_EQ(wall.written.size(), 6u);
+  EXPECT_EQ(unit.reads(GetCommand::SETTINGS), 2);
+  EXPECT_EQ(unit.reads(GetCommand::RUN_STATE), 1);
+  EXPECT_EQ(unit.reads(GetCommand::CURRENT_TEMP), 1);
+  EXPECT_EQ(unit.reads(GetCommand::ERROR_INFO), 1);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 1);
+  run(6000);
+  EXPECT_GT(unit.reads(GetCommand::SETTINGS), 2);
+  EXPECT_EQ(unit.reads(GetCommand::CURRENT_TEMP), 1);
+  run(6000);
+  EXPECT_GT(unit.reads(GetCommand::RUN_STATE), 1);
+  EXPECT_GT(unit.reads(GetCommand::CURRENT_TEMP), 1);
+  EXPECT_EQ(unit.reads(GetCommand::ERROR_INFO), 1);
+  run(20000);  // Include a full polling interval after the 30 s error cache expires
+  EXPECT_GT(unit.reads(GetCommand::ERROR_INFO), 1);
+}
+
 TEST_F(ThermostatPolling, ReadBeforeAWriteCannotConfirmItEvenIfTheAcknowledgementIsLost) {
   wall.push(GetRequestPacket::get_settings_instance().raw_packet());
   run(20);  // The response is in transit when the command is queued

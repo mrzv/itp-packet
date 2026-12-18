@@ -211,21 +211,24 @@ bool Heatpump::poll_readback_() {
 }
 
 bool Heatpump::poll_next_(uint8_t due) {
-  return poll_if_due_<RunStateGetResponsePacket>(due & RUN, GetRequestPacket::get_runstate_instance) ||
-         poll_if_due_<SettingsGetResponsePacket>(due & SETTINGS, GetRequestPacket::get_settings_instance) ||
-         poll_if_due_<StatusGetResponsePacket>(due & STATUS, GetRequestPacket::get_status_instance) ||
-         poll_if_due_<CurrentTempGetResponsePacket>(due & TEMP, GetRequestPacket::get_current_temp_instance) ||
-         poll_if_due_<ErrorStateGetResponsePacket>(due & ERRORS, GetRequestPacket::get_error_info_instance) ||
-         poll_if_due_<ZoneGetResponsePacket>(due & ZONES, GetRequestPacket::get_zone_instance);
+  // Keep status and zones at the original window; neither is reliably read by a thermostat.
+  return poll_if_due_<RunStateGetResponsePacket>(due & RUN, 15000, GetRequestPacket::get_runstate_instance) ||
+         poll_if_due_<SettingsGetResponsePacket>(due & SETTINGS, 10000, GetRequestPacket::get_settings_instance) ||
+         poll_if_due_<StatusGetResponsePacket>(due & STATUS, 3000, GetRequestPacket::get_status_instance) ||
+         poll_if_due_<CurrentTempGetResponsePacket>(due & TEMP, 15000, GetRequestPacket::get_current_temp_instance) ||
+         poll_if_due_<ErrorStateGetResponsePacket>(due & ERRORS, 30000, GetRequestPacket::get_error_info_instance) ||
+         poll_if_due_<ZoneGetResponsePacket>(due & ZONES, 3000, GetRequestPacket::get_zone_instance);
 }
 
-template<class Response> bool Heatpump::poll_if_due_(uint8_t poll, GetRequestPacket &(*request)()) {
+template<class Response>
+bool Heatpump::poll_if_due_(uint8_t poll, uint32_t max_age_ms, GetRequestPacket &(*request)()) {
   if (!poll)
     return false;
   pending_polls_ &= ~poll;
   readbacks_ &= ~poll;
   readback_batch_ &= ~poll;
-  if (auto cached = sys_state_.check_heatpump_cache<Response>()) {
+  // With no thermostat, keep the existing cache window for all polls.
+  if (auto cached = sys_state_.check_heatpump_cache<Response>(thermostat_ ? max_age_ms : 3000)) {
     ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", cached->to_string().c_str());
     return false;
   }

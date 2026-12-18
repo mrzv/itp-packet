@@ -124,7 +124,7 @@ class Heatpump : public ITPPacketReader {
   void invalidate_after_write_(const RawPacket &request);
   bool poll_readback_();
   bool poll_next_(uint8_t due);
-  template<class Response> bool poll_if_due_(uint8_t poll, GetRequestPacket &(*request)());
+  template<class Response> bool poll_if_due_(uint8_t poll, uint32_t max_age_ms, GetRequestPacket &(*request)());
   template<class Response> Task poll_(GetRequestPacket &request);
   Task do_connect();
 
