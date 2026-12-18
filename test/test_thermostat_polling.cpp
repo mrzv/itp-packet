@@ -15,6 +15,7 @@ namespace {
 
 // Answer reads with constant data, so an unchanged value after a write is distinguishable from a cache hit.
 struct Unit : FakeUart {
+  bool lose_ack = false;
   bool supports_runstate = true;
 
   void write_array(const uint8_t *data, size_t len) override {
@@ -22,7 +23,8 @@ struct Unit : FakeUart {
     const auto type = data[PACKET_HEADER_INDEX_PACKET_TYPE];
     const auto command = data[PACKET_HEADER_SIZE];
     if (type == static_cast<uint8_t>(PacketType::SET_REQUEST)) {
-      push(SetResponsePacket().raw_packet());
+      if (!lose_ack)
+        push(SetResponsePacket().raw_packet());
       return;
     }
     if (!supports_runstate && type == static_cast<uint8_t>(PacketType::GET_REQUEST) &&
@@ -41,10 +43,16 @@ struct Unit : FakeUart {
   }
 };
 
+struct SettingsReceiver : ITPPacketReceiver {
+  int reports = 0;
+  void receive_packet(const SettingsGetResponsePacket &) override { reports++; }
+};
+
 class ThermostatPolling : public itp_test::ClockTest {
  protected:
   Unit unit;
   FakeUart wall;
+  SettingsReceiver receiver;
   ITPSystemState state;
   Heatpump pump{&unit, &state};
   Thermostat thermostat{&wall, &pump, &state};
@@ -58,6 +66,7 @@ class ThermostatPolling : public itp_test::ClockTest {
 
   void SetUp() override {
     ClockTest::SetUp();
+    state.register_receiver(&receiver);
     run(200);  // Connect and identify
     unit.written.clear();
   }
@@ -108,6 +117,53 @@ TEST_F(ThermostatPolling, ThermostatArrivingDuringAPollDoesNotWaitForAnotherPoll
   EXPECT_EQ(wall.written.size(), 1u);
 }
 
+TEST_F(ThermostatPolling, ReadBeforeAWriteCannotConfirmItEvenIfTheAcknowledgementIsLost) {
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet());
+  run(20);  // The response is in transit when the command is queued
+  unit.lose_ack = true;
+  ASSERT_TRUE(pump.send_command(ClimateCommand().power(true)));
+  run(1500);
+  EXPECT_EQ(unit.reads(GetCommand::SETTINGS), 2);
+  EXPECT_EQ(receiver.reports, 2);  // The unit didn't adopt the new value
+}
+
+TEST_F(ThermostatPolling, SettingsWriteDuringAnUpdateIsReadBackBeforeTheNextStatusReport) {
+  now_ms = 6100;
+  for (int i = 0; i < 20 && !unit.reads(GetCommand::SETTINGS); ++i)
+    run(10);
+  ASSERT_EQ(unit.reads(GetCommand::SETTINGS), 1);
+  ASSERT_TRUE(pump.send_command(ClimateCommand().power(true)));
+  for (int i = 0; i < 20 && !unit.reads(GetCommand::STATUS); ++i)
+    run(10);
+  ASSERT_GT(unit.reads(GetCommand::STATUS), 0);
+  EXPECT_EQ(receiver.reports, 2);
+}
+
+TEST_F(ThermostatPolling, WallCanSupplyItsOwnReadback) {
+  wall.push(SettingsSetRequestPacket().set_power(true).raw_packet());
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet());
+  run(500);
+  EXPECT_EQ(wall.written.size(), 2u);
+  EXPECT_EQ(unit.reads(GetCommand::SETTINGS), 1);
+  EXPECT_EQ(receiver.reports, 1);
+  wall.push(SettingsSetRequestPacket().set_power(true).raw_packet());
+  run(500);
+  EXPECT_EQ(unit.reads(GetCommand::SETTINGS), 2);
+  EXPECT_EQ(receiver.reports, 2);
+}
+
+TEST_F(ThermostatPolling, FilterAndZoneWritesRefreshOnlyTheirOwnValues) {
+  pump.enable_zones();
+  ASSERT_TRUE(pump.set_remote_temperature(21));
+  ASSERT_TRUE(pump.reset_filter());
+  ASSERT_TRUE(pump.set_zone_active(0));
+  run(500);
+  EXPECT_EQ(unit.reads(GetCommand::RUN_STATE), 1);
+  EXPECT_EQ(unit.reads(GetCommand::ZONE_STATE), 1);
+  EXPECT_EQ(unit.reads(GetCommand::SETTINGS), 0);
+  EXPECT_EQ(unit.reads(GetCommand::CURRENT_TEMP), 0);
+}
+
 TEST_F(ThermostatPolling, DisablingZonesDuringAnUpdateCancelsThePendingZoneRead) {
   pump.enable_zones();
   now_ms = 6100;
@@ -116,6 +172,22 @@ TEST_F(ThermostatPolling, DisablingZonesDuringAnUpdateCancelsThePendingZoneRead)
   run(500);
   EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
   EXPECT_EQ(unit.reads(GetCommand::ZONE_STATE), 0);
+}
+
+TEST_F(ThermostatPolling, FilterResetAheadOfTheFifthAttemptDoesNotCauseASixth) {
+  unit.supports_runstate = false;
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(pump.reset_filter());
+    run(1150);
+  }
+  ASSERT_EQ(unit.reads(GetCommand::RUN_STATE), 4);
+  now_ms = 6100;
+  wall.push(GetRequestPacket::get_settings_instance().raw_packet().get_bytes(), PACKET_HEADER_SIZE);
+  run(350);
+  ASSERT_TRUE(pump.reset_filter());
+  run(5000);
+  EXPECT_EQ(unit.reads(GetCommand::RUN_STATE), 5);
+  EXPECT_GT(unit.reads(GetCommand::STATUS), 0);
 }
 
 TEST_F(ThermostatPolling, UnsupportedRunStateStopsAtFiveMissesEvenWithFilterResets) {

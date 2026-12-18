@@ -94,8 +94,11 @@ void Heatpump::loop() {
       ITP_LOGW(HEATPUMP_TAG, "Discarded %u stale byte(s) from heat pump before sending request.", (unsigned) discarded);
     }
 
-    write_raw_packet_(current_request_ctx_->request.raw_packet());
+    const auto &request = current_request_ctx_->request.raw_packet();
+    write_raw_packet_(request);
     packet_sent_millis_ = itp_millis();
+    if (request.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST))
+      invalidate_after_write_(request);
   }
 }
 
@@ -125,8 +128,32 @@ Task Heatpump::do_connect() {
   }
 }
 
+// Both controllers share this link. Invalidate at transmission, not enqueue or acknowledgement: an earlier
+// in-flight read can still complete before the write, and the unit can apply a write even if its reply is lost.
+void Heatpump::invalidate_after_write_(const RawPacket &request) {
+  switch (static_cast<SetCommand>(request.get_command())) {
+    case SetCommand::SETTINGS:
+      sys_state_.invalidate_heatpump_cache<SettingsGetResponsePacket>();
+      readbacks_ |= SETTINGS;
+      break;
+    case SetCommand::RUN_STATE:
+      sys_state_.invalidate_heatpump_cache<RunStateGetResponsePacket>();
+      readbacks_ |= RUN;
+      break;
+    case SetCommand::ZONE_STATE:
+      if (zones_enabled_) {
+        sys_state_.invalidate_heatpump_cache<ZoneGetResponsePacket>();
+        readbacks_ |= ZONES;
+      }
+      break;
+    default:
+      break;  // In particular, remote temperature reports aren't settings changes.
+  }
+}
+
 void Heatpump::schedule_updates_() {
   const uint32_t now = itp_millis();
+  // Only a completed periodic batch starts a new interval. Early readbacks don't postpone it.
   if (periodic_update_ && !pending_polls_) {
     periodic_update_ = false;
     update_completed_millis_ = now;
@@ -137,7 +164,7 @@ void Heatpump::schedule_updates_() {
     if (zones_enabled_)
       pending_polls_ |= ZONES;
   }
-  if (!pending_polls_)
+  if (!pending_polls_ && !readbacks_)
     return;
 
   // Heatpump::loop can run before Thermostat::loop. Yield to incoming frames and queued work, but
@@ -154,13 +181,19 @@ void Heatpump::schedule_updates_() {
   requests_ahead_.reset();
   poll_wait_since_.reset();
 
-  // Earlier requests may have populated the cache while we waited.
-  if (runstate_misses_ >= 5)
+  // Decide what to read only when the slot opens. An earlier thermostat GET can satisfy a poll,
+  // a SET can invalidate one, and the unit's capabilities can change while we wait.
+  if (runstate_misses_ >= 5) {
     pending_polls_ &= ~RUN;
-  if (!zones_enabled_)
+    readbacks_ &= ~RUN;
+  }
+  if (!zones_enabled_) {
     pending_polls_ &= ~ZONES;
+    readbacks_ &= ~ZONES;
+  }
 
-  poll_next_(pending_polls_);
+  if (!readbacks_ || !poll_next_(readbacks_))
+    poll_next_(pending_polls_);
 }
 
 bool Heatpump::poll_next_(uint8_t due) {
@@ -176,6 +209,7 @@ template<class Response> bool Heatpump::poll_if_due_(uint8_t poll, GetRequestPac
   if (!poll)
     return false;
   pending_polls_ &= ~poll;
+  readbacks_ &= ~poll;
   if (auto cached = sys_state_.check_heatpump_cache<Response>()) {
     ITP_LOGV(HEATPUMP_TAG, "Cache hit %s", cached->to_string().c_str());
     return false;

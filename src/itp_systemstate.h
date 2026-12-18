@@ -64,6 +64,11 @@ class ITPSystemState {
     }
   }
 
+  // A pre-write value can't confirm the write. Notify receivers even if the unit reports the same value again.
+  template<class PType> void invalidate_heatpump_cache() {
+    std::get<TimestampedValue<PType>>(heatpump_packet_cache_).value.reset();
+  }
+
   // Checks received packets and returns the latest packet of the appripriate type if it's fresh enough
   template<class PType> std::optional<PType> check_heatpump_cache(uint32_t max_age_ms = 3000) const {
     auto &latest_packet = std::get<TimestampedValue<PType>>(heatpump_packet_cache_);
