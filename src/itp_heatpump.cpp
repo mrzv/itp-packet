@@ -93,12 +93,20 @@ void Heatpump::loop() {
       ITP_LOGW(HEATPUMP_TAG, "Discarded %u stale byte(s) from heat pump before sending request.", (unsigned) discarded);
     }
 
-    write_raw_packet_(current_request_ctx_->request.raw_packet());
+    const auto &packet = current_request_ctx_->request.raw_packet();
+    if (packet.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST))
+      sys_state_.heatpump_set_sent(static_cast<SetCommand>(packet.get_command()));
+
+    write_raw_packet_(packet);
     packet_sent_millis_ = itp_millis();
   }
 }
 
-void Heatpump::enqueue_request(std::unique_ptr<RequestContext> req) { request_queue_.push(std::move(req)); }
+void Heatpump::enqueue_request(std::unique_ptr<RequestContext> req) {
+  if (req->request.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST))
+    sys_state_.heatpump_set_queued();
+  request_queue_.push(std::move(req));
+}
 
 Task Heatpump::do_connect() {
   // Send connect packet
@@ -264,6 +272,14 @@ bool Heatpump::send_command(ClimateCommand cmd) {
     ITP_LOGW(HEATPUMP_TAG, "Command task queue full!");
     return false;
   }
+}
+
+Task Heatpump::forward_set(const Packet &packet) {
+  auto task = enqueue_packet<SetResponsePacket>(packet);
+  if (!check_command_queue_())
+    return task;
+  command_tasks_.push_back(std::move(task));
+  return {};
 }
 
 bool Heatpump::reset_filter() {

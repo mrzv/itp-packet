@@ -19,7 +19,6 @@ void Thermostat::loop() {
   }
 }
 
-// TODO: This might be a better place to check for cache before sending off to heatpump.
 Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
   // If temperature correction is on, adjust temperatures
   if (mhk_fahrenheit_correction_) {
@@ -34,6 +33,11 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
     case PacketType::GET_REQUEST:
       switch (static_cast<GetCommand>(raw_request_packet.get_command())) {
         case GetCommand::SETTINGS:
+          if (auto cached = sys_state_.check_heatpump_cache<SettingsGetResponsePacket>()) {
+            if (enhanced_mhk_ && auto_mode_)
+              cached->set_mode(SettingsSetRequestPacket::MODE_BYTE_AUTO);
+            return send_immediately(*cached);
+          }
           // If enhanced_mhk_ && auto_mode_ , we need to tell the MHK2 that we're in "auto" mode, despite the actual
           // mode
           if (enhanced_mhk_ && auto_mode_) {
@@ -44,18 +48,32 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
           }
           return send_to_heatpump<GetRequestPacket, SettingsGetResponsePacket>(raw_request_packet);
         case GetCommand::CURRENT_TEMP:
+          if (auto cached = sys_state_.check_heatpump_cache<CurrentTempGetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, CurrentTempGetResponsePacket>(raw_request_packet);
         case GetCommand::ERROR_INFO:
+          if (auto cached = sys_state_.check_heatpump_cache<ErrorStateGetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, ErrorStateGetResponsePacket>(raw_request_packet);
         case GetCommand::RUN_STATE:
+          if (auto cached = sys_state_.check_heatpump_cache<RunStateGetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, RunStateGetResponsePacket>(raw_request_packet);
         case GetCommand::STATUS:
+          if (auto cached = sys_state_.check_heatpump_cache<StatusGetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, StatusGetResponsePacket>(raw_request_packet);
         case GetCommand::FUNCTIONS_1:
+          if (auto cached = sys_state_.check_heatpump_cache<Functions1GetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, Functions1GetResponsePacket>(raw_request_packet);
         case GetCommand::FUNCTIONS_2:
+          if (auto cached = sys_state_.check_heatpump_cache<Functions2GetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, Functions2GetResponsePacket>(raw_request_packet);
         case GetCommand::ZONE_STATE:
+          if (auto cached = sys_state_.check_heatpump_cache<ZoneGetResponsePacket>())
+            return send_immediately(*cached);
           return send_to_heatpump<GetRequestPacket, ZoneGetResponsePacket>(raw_request_packet);
         case GetCommand::THERMOSTAT_STATE_DOWNLOAD:
           if (enhanced_mhk_) {
@@ -82,7 +100,7 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
             // And immediately return a response without contacting heatpump
             return send_immediately(SetResponsePacket());
           } else {
-            return send_to_heatpump<RemoteTemperatureSetRequestPacket, SetResponsePacket>(raw_request_packet);
+            return forward_set<RemoteTemperatureSetRequestPacket>(raw_request_packet);
           }
         case SetCommand::SETTINGS:
           if (enhanced_mhk_) {
@@ -90,14 +108,14 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
           }
           // Send to cache for ThermostatCommandReceivedSensor
           sys_state_.cache_thermostat_packet(SettingsSetRequestPacket(std::move(raw_request_packet)), true);
-          return send_to_heatpump<SettingsSetRequestPacket, SetResponsePacket>(raw_request_packet);
+          return forward_set<SettingsSetRequestPacket>(raw_request_packet);
         case SetCommand::THERMOSTAT_SENSOR_STATUS:
           if (enhanced_mhk_) {
             // No processing to be done here, it's just forwarded to sensors
             sys_state_.cache_thermostat_packet(ThermostatSensorStatusPacket(std::move(raw_request_packet)), true);
             return send_immediately(SetResponsePacket());
           } else {
-            return send_to_heatpump<ThermostatSensorStatusPacket, SetResponsePacket>(raw_request_packet);
+            return forward_set<ThermostatSensorStatusPacket>(raw_request_packet);
           }
         case SetCommand::THERMOSTAT_HELLO:
           // TODO: Log this info?
@@ -108,7 +126,7 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
             sys_state_.cache_thermostat_packet(ThermostatHelloPacket(std::move(raw_request_packet)), true);
             return send_immediately(SetResponsePacket());
           } else {
-            return send_to_heatpump<ThermostatHelloPacket, SetResponsePacket>(raw_request_packet);
+            return forward_set<ThermostatHelloPacket>(raw_request_packet);
           }
 
         case SetCommand::THERMOSTAT_STATE_UPLOAD:
@@ -116,19 +134,18 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
             handle_state_upload(raw_request_packet);
             return send_immediately(SetResponsePacket());
           } else {
-            return send_to_heatpump<ThermostatStateUploadPacket, SetResponsePacket>(raw_request_packet);
+            return forward_set<ThermostatStateUploadPacket>(raw_request_packet);
           }
         case SetCommand::ZONE_STATE:
-          return send_to_heatpump<ZoneSetRequestPacket, SetResponsePacket>(raw_request_packet);
+          return forward_set<ZoneSetRequestPacket>(raw_request_packet);
         case SetCommand::THERMOSTAT_SET_AA:
           if (enhanced_mhk_) {
             return send_immediately(SetResponsePacket());
           } else {
-            return send_to_heatpump<ThermostatAASetRequestPacket, SetResponsePacket>(raw_request_packet);
+            return forward_set<ThermostatAASetRequestPacket>(raw_request_packet);
           }
         default:
-          // Unknown SET_REQUEST goes to default
-          goto unknown_packet;
+          return forward_set<Packet>(raw_request_packet);
       }
 
     default:
@@ -140,7 +157,11 @@ Task Thermostat::handle_thermostat_request(RawPacket &raw_request_packet) {
 }
 
 Task Thermostat::send_immediately(Packet packet) {
-  write_raw_packet_(packet.raw_packet());
+  if (mhk_fahrenheit_correction_ && packet.get_packet_type() == static_cast<uint8_t>(PacketType::GET_RESPONSE)) {
+    write_raw_packet_(adjust_mhk_temperature(packet.raw_packet()));
+  } else {
+    write_raw_packet_(packet.raw_packet());
+  }
   co_return;
 }
 

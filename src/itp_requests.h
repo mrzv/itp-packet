@@ -94,10 +94,6 @@ struct RequestContext {
   RequestContext(Packet request) : request(request) {}
 };
 
-// TODO: When we decide to start responding with cached packets, this struct should be modified to:
-// - Move push to queue to await_suspend
-// - In await_ready() call a lambda or function on Heatpump to ask for cached response
-
 // "Awaiter" for requests sent to heatpump
 // On construction, this will keep a non-owned copy of the context pointer for use on resume,
 // and move ownership of the context to the provided queue.

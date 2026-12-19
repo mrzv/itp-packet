@@ -67,9 +67,32 @@ class ITPSystemState {
   // Checks received packets and returns the latest packet of the appripriate type if it's fresh enough
   template<class PType> std::optional<PType> check_heatpump_cache(uint32_t max_age_ms = 3000) const {
     auto &latest_packet = std::get<TimestampedValue<PType>>(heatpump_packet_cache_);
-    if (itp_millis() - latest_packet.updated_at <= max_age_ms)
+    if (queued_sets_ == 0 && itp_millis() - latest_packet.updated_at <= max_age_ms)
       return latest_packet.value;
     return std::nullopt;
+  }
+
+  // Stop serving cached replies as soon as a SET is queued. Drop the affected readings at transmission,
+  // since a GET ahead of the SET can still finish in between.
+  void heatpump_set_queued() { ++queued_sets_; }
+  void heatpump_set_sent(SetCommand command) {
+    --queued_sets_;
+    switch (command) {
+      case SetCommand::REMOTE_TEMPERATURE:
+        std::get<TimestampedValue<CurrentTempGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        break;
+      case SetCommand::RUN_STATE:
+        std::get<TimestampedValue<RunStateGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        break;
+      case SetCommand::ZONE_STATE:
+        std::get<TimestampedValue<ZoneGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        break;
+      default:
+        std::get<TimestampedValue<SettingsGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        std::get<TimestampedValue<StatusGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        std::get<TimestampedValue<RunStateGetResponsePacket>>(heatpump_packet_cache_).value.reset();
+        break;
+    }
   }
 
   // Caches the packet and sends to receivers *IF* it's one of the defined cached packet types above (otherwise ignores)
@@ -136,6 +159,7 @@ class ITPSystemState {
     }
   }
 
+  size_t queued_sets_ = 0;
   HeatpumpPacketCache heatpump_packet_cache_;
   ThermostatPacketCache thermostat_packet_cache_;
 };

@@ -1,6 +1,4 @@
-// Host tests that a thermostat's request reaches the heat pump and the heat pump's answer reaches the thermostat.
-// Deliberately few and loose: they check that the bytes arrive at each end, not how or when. Build and run with
-// test/run.sh.
+// Host tests for the bytes exchanged between the thermostat and the heat pump. Build and run with test/run.sh.
 //
 // The frames are captures from an MSZ-FS indoor unit with an MHK2 thermostat.
 #include <algorithm>
@@ -38,6 +36,8 @@ std::vector<uint8_t> bytes_of(const char *text) {
 // A heat pump on the other end of the UART. It answers a settings request and a set request with the captured
 // frames, and anything else (the library's own connect and update requests) with an empty response of the right type.
 struct Unit : FakeUart {
+  bool acknowledge_sets = true;
+
   void write_array(const uint8_t *data, size_t len) override {
     FakeUart::write_array(data, len);
     const uint8_t type = data[PACKET_HEADER_INDEX_PACKET_TYPE];
@@ -46,7 +46,8 @@ struct Unit : FakeUart {
         command == static_cast<uint8_t>(GetCommand::SETTINGS)) {
       push(frame(SETTINGS_RESPONSE));
     } else if (type == static_cast<uint8_t>(PacketType::SET_REQUEST)) {
-      push(frame(SET_RESPONSE));
+      if (acknowledge_sets)
+        push(frame(SET_RESPONSE));
     } else {
       RawPacket response(static_cast<PacketType>(type + 0x20), 16);
       response.set_payload_byte(0, command);
@@ -65,7 +66,8 @@ class ThermostatToHeatpump : public itp_test::ClockTest {
 
   // Lets both sides run until something has been written to the thermostat, or for five seconds of their time
   void run_until_the_thermostat_is_answered() {
-    for (now_ms = 0; now_ms < 5000 && thermostat_uart.written.empty(); now_ms += 10) {
+    const auto before = thermostat_uart.written.size();
+    for (const auto start = now_ms; now_ms - start < 5000 && thermostat_uart.written.size() == before; now_ms += 10) {
       thermostat.loop();
       heatpump.loop();
     }
@@ -88,11 +90,143 @@ TEST_F(ThermostatToHeatpump, GetRequestReachesTheHeatpumpAndItsResponseComesBack
   EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SETTINGS_RESPONSE));
 }
 
-TEST_F(ThermostatToHeatpump, SetRequestReachesTheHeatpumpAndItsResponseComesBack) {
+TEST_F(ThermostatToHeatpump, SuccessiveSetsAreAcknowledgedImmediatelyAndForwardedOnceInOrder) {
+  auto second = frame(SETTINGS_SET_REQUEST);
+  second.set_payload_byte(3, 0);
   thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
+  thermostat_uart.push(second);
+  thermostat.loop();
+  thermostat.loop();  // No heat pump loop or reply yet.
+  ASSERT_EQ(thermostat_uart.written.size(), 2U);
+  EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SET_RESPONSE));
+
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  const auto &sent = heatpump_uart.written;
+  ASSERT_GE(sent.size(), 3U);
+  EXPECT_EQ(sent[0], bytes_of(SETTINGS_SET_REQUEST));
+  EXPECT_EQ(sent[1], std::vector<uint8_t>(second.get_bytes(), second.get_bytes() + second.get_length()));
+  EXPECT_EQ(sent[2], bytes_of(SETTINGS_GET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 3U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, AFullCommandQueueDoesNotDropAnAcknowledgedSet) {
+  for (size_t i = 0; i < MAX_INFLIGHT_COMMANDS; ++i)
+    ASSERT_TRUE(heatpump.send_command(ClimateCommand().power(false)));
+  thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
+  thermostat.loop();
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
+
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  EXPECT_TRUE(reached_the_heatpump(SETTINGS_SET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 2U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, ARepeatGetsTheSameAnswerWithoutAnotherRoundTripOrRenewingItsAge) {
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  heatpump_uart.written.clear();
+
+  now_ms += 2000;
+  thermostat_uart.push(GetRequestPacket::get_settings_instance().raw_packet());
+  thermostat.loop();  // No heat pump loop or reply needed.
+  ASSERT_EQ(thermostat_uart.written.size(), 2U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+  EXPECT_TRUE(heatpump_uart.written.empty());
+
+  now_ms += 1100;
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 3U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, TheCachedAnswerUsesTheCurrentMhkSettingsWithoutChangingTheHeatpumpReading) {
+  state.cache_heatpump_packet(SettingsGetResponsePacket(frame(SETTINGS_RESPONSE)));
+  thermostat.enchanced_mhk(true);
+  thermostat.set_auto_mode(1);
+  thermostat.mhk_fahrenheit_correction(true);
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat.loop();
+
+  SettingsGetResponsePacket expected(frame(SETTINGS_RESPONSE));
+  expected.set_mode(SettingsSetRequestPacket::MODE_BYTE_AUTO);
+  expected.set_target_temperature(mhk_temp_from_actual(18.0f));
+  const auto &raw = expected.raw_packet();
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  EXPECT_EQ(thermostat_uart.written.back(), std::vector<uint8_t>(raw.get_bytes(), raw.get_bytes() + raw.get_length()));
+
+  thermostat.set_auto_mode(0);
+  thermostat.mhk_fahrenheit_correction(false);
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat.loop();
+  ASSERT_EQ(thermostat_uart.written.size(), 2U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, UnknownGetCommandsStillReachTheHeatpump) {
+  state.cache_heatpump_packet(SettingsGetResponsePacket(frame(SETTINGS_RESPONSE)));
+  auto request = frame(SETTINGS_GET_REQUEST);
+  request.set_payload_byte(0, 0xFE);
+  thermostat_uart.push(request);
+  run_until_the_thermostat_is_answered();
+  ASSERT_FALSE(heatpump_uart.written.empty());
+  EXPECT_EQ(heatpump_uart.written.front(), std::vector<uint8_t>(request.get_bytes(), request.get_bytes() + 22));
+}
+
+TEST_F(ThermostatToHeatpump, AWallWriteInvalidatesSettingsForBothReadersEvenIfTheAckIsLost) {
+  state.cache_heatpump_packet(SettingsGetResponsePacket(frame(SETTINGS_RESPONSE)));
+  heatpump_uart.acknowledge_sets = false;
+  thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
+  thermostat.loop();
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
+  EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+  heatpump.loop();
+  ASSERT_TRUE(reached_the_heatpump(SETTINGS_SET_REQUEST));
+  EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 2U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, AQueuedAdapterWriteIsNotOvertakenEvenIfItsAckIsLost) {
+  state.cache_heatpump_packet(SettingsGetResponsePacket(frame(SETTINGS_RESPONSE)));
+  heatpump_uart.acknowledge_sets = false;
+  ASSERT_TRUE(heatpump.send_command(ClimateCommand().power(true)));
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
 
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_SET_REQUEST));
-  ASSERT_FALSE(thermostat_uart.written.empty()) << "nothing was sent back to the thermostat";
-  EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
+  ASSERT_FALSE(heatpump_uart.written.empty());
+  EXPECT_EQ(heatpump_uart.written.front()[PACKET_HEADER_INDEX_PACKET_TYPE],
+            static_cast<uint8_t>(PacketType::SET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, AReadAheadOfAnAdapterWriteCannotAnswerTheNextGet) {
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat.loop();
+  ASSERT_TRUE(heatpump.send_command(ClimateCommand().power(false)));
+  run_until_the_thermostat_is_answered();
+  ASSERT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  heatpump_uart.written.clear();
+  EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+  heatpump.loop();  // Send the queued SET after the first GET's response arrived.
+  EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  run_until_the_thermostat_is_answered();
+  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_EQ(thermostat_uart.written.size(), 2U);
 }

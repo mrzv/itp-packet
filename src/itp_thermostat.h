@@ -37,6 +37,15 @@ class Thermostat : public ITPPacketReader {
     template<class T> void operator()(T &) const {}
   };
 
+  template<class RequestType> Task forward_set(RawPacket &raw_request_packet) {
+    RequestType request(std::move(raw_request_packet));
+    sys_state_.cache_thermostat_packet(request);
+    ITP_LOGD(THERMOSTAT_TAG, "Receiving from thermostat %s", request.to_string().c_str());
+    auto task = connected_heatpump_.forward_set(request);
+    write_raw_packet_(SetResponsePacket().raw_packet());
+    return task;
+  }
+
   template<class RequestType, class ResponseType, class ResponseModifier = NoOpResponseModifier>
   Task send_to_heatpump(RawPacket &raw_request_packet, ResponseModifier response_modifier = ResponseModifier{}) {
     RequestType typed_request(std::move(raw_request_packet));

@@ -84,6 +84,9 @@ class Heatpump : public ITPPacketReader {
   // Checks to see if there is room in command_tasks_ then executes comand and stores the Task
   bool send_command(ClimateCommand command);
 
+  // Forward a thermostat SET in the background, or return its task to the caller if the command slots are full.
+  Task forward_set(const Packet &packet);
+
   bool reset_filter();
 
   bool set_remote_temperature(float degC);
@@ -128,6 +131,9 @@ class Heatpump : public ITPPacketReader {
 
     if (!response_pkt) {
       ITP_LOGW(HEATPUMP_TAG, "No response to enqueued heatpump packet!");
+    } else if constexpr (std::is_same_v<ResponsePacket, SetResponsePacket>) {
+      if (!response_pkt->is_successful())
+        ITP_LOGW(HEATPUMP_TAG, "Heat pump rejected SET: %02X", response_pkt->get_result_code());
     }
   };
 
