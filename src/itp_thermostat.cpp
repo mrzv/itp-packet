@@ -9,13 +9,11 @@ Thermostat::Thermostat(ITPByteProvider *byte_provider, Heatpump *connected_heatp
     : ITPPacketReader(byte_provider, "Thermostat"), connected_heatpump_{*connected_heatpump}, sys_state_{*sys_state} {}
 
 void Thermostat::loop() {
-  if (in_flight_request_.is_running()) {
-    // If there is already a request being processed, don't do anything else and just wait for it to return.
-    // TODO: This is where we should check to see if the thermostat has sent another packet and cancel the inflight one
-  } else {
-    if (std::optional<RawPacket> rp = check_for_packet()) {
-      in_flight_request_ = handle_thermostat_request(rp.value());
-    }
+  if (in_flight_request_.is_running())
+    return;
+
+  if (std::optional<RawPacket> rp = check_for_packet()) {
+    in_flight_request_ = handle_thermostat_request(rp.value());
   }
 }
 
@@ -166,6 +164,12 @@ Task Thermostat::send_immediately(Packet packet) {
 }
 
 void Thermostat::write_raw_packet_(const RawPacket &packet_to_send) const {
+  // Don't let the thermostat mistake this reply for the answer to its next request.
+  if (byte_provider_.available()) {
+    ITP_LOGD(THERMOSTAT_TAG, "Skipping thermostat reply %02X/%02X: incoming data", packet_to_send.get_packet_type(),
+             packet_to_send.get_command());
+    return;
+  }
   byte_provider_.write_array(packet_to_send.get_bytes(), packet_to_send.get_length());
 }
 

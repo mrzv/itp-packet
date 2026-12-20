@@ -139,8 +139,8 @@ TEST_F(ThermostatToHeatpump, SuccessiveSetsAreAcknowledgedImmediatelyAndForwarde
   auto second = frame(SETTINGS_SET_REQUEST);
   second.set_payload_byte(3, 0);
   thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
-  thermostat_uart.push(second);
   thermostat.loop();
+  thermostat_uart.push(second);
   thermostat.loop();  // No heat pump loop or reply yet.
   ASSERT_EQ(thermostat_uart.written.size(), 2U);
   EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SET_RESPONSE));
@@ -155,6 +155,45 @@ TEST_F(ThermostatToHeatpump, SuccessiveSetsAreAcknowledgedImmediatelyAndForwarde
   EXPECT_EQ(sent[2], bytes_of(SHORT_SETTINGS_GET));
   ASSERT_EQ(thermostat_uart.written.size(), 3U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, OneIncomingByteSuppressesTheOldReplyButPreservesTheNextRequest) {
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat.loop();
+  heatpump.loop();
+  ASSERT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
+
+  auto next = frame(SETTINGS_GET_REQUEST);
+  next.set_payload_byte(0, static_cast<uint8_t>(GetCommand::CURRENT_TEMP));
+  thermostat_uart.push(next.get_bytes(), 1);
+  heatpump.loop();  // The settings response arrives after the first byte of the temperature GET.
+  EXPECT_TRUE(thermostat_uart.written.empty());
+  EXPECT_TRUE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+
+  thermostat_uart.push(next.get_bytes() + 1, next.get_length() - 1);
+  run_until_the_thermostat_is_answered();
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  const auto &reply = thermostat_uart.written.front();
+  ASSERT_EQ(reply.size(), 22U);
+  EXPECT_EQ(reply[PACKET_HEADER_INDEX_PACKET_TYPE], static_cast<uint8_t>(PacketType::GET_RESPONSE));
+  EXPECT_EQ(reply[PACKET_HEADER_SIZE], next.get_command());
+}
+
+TEST_F(ThermostatToHeatpump, OnlyTheLastBufferedRequestGetsAnAnswerButTheSetStillReachesTheUnit) {
+  state.cache_heatpump_packet(SettingsGetResponsePacket(frame(SETTINGS_RESPONSE)));
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat_uart.push(frame(SETTINGS_SET_REQUEST));
+  thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
+  thermostat.loop();  // Cached GET
+  thermostat.loop();  // Immediate SET acknowledgement
+  EXPECT_TRUE(thermostat_uart.written.empty());
+
+  run_until_the_thermostat_is_answered();
+  ASSERT_GE(heatpump_uart.written.size(), 2U);
+  EXPECT_EQ(heatpump_uart.written[0], bytes_of(SETTINGS_SET_REQUEST));
+  EXPECT_EQ(heatpump_uart.written[1], bytes_of(SHORT_SETTINGS_GET));
+  ASSERT_EQ(thermostat_uart.written.size(), 1U);
+  EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SETTINGS_RESPONSE));
 }
 
 TEST_F(ThermostatToHeatpump, AFullCommandQueueDoesNotDropAnAcknowledgedSet) {
