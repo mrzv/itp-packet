@@ -23,6 +23,7 @@ namespace {
 // From the MHK2: asking for the settings, and setting power, mode and an 18 °C target
 const char *const SETTINGS_GET_REQUEST = "[FC.42.01.30.10]02.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00 7B";
 const char *const SETTINGS_SET_REQUEST = "[FC.41.01.30.10]01.07.00.01.01.0D.FF.00.00.00.00.00.00.00.A4.00 C4";
+const char *const SHORT_SETTINGS_GET = "[FC.42.01.30.01]02 8A";
 // From the unit
 const char *const SETTINGS_RESPONSE = "[FC.62.01.30.10]02.00.00.01.01.0D.00.00.00.00.00.A4.00.00.00.00 A8";
 const char *const SET_RESPONSE = "[FC.61.01.30.10]00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00 5E";
@@ -56,6 +57,20 @@ struct Unit : FakeUart {
   }
 };
 
+// Start each wire-format check with a cold cache and no other requests queued.
+void expect_forwarded_get(const RawPacket &request, const RawPacket &expected) {
+  FakeUart wall, unit;
+  ITPSystemState state;
+  Heatpump heatpump(&unit, &state);
+  Thermostat thermostat(&wall, &heatpump, &state);
+  wall.push(request);
+  thermostat.loop();
+  heatpump.loop();
+  ASSERT_EQ(unit.written.size(), 1U);
+  const auto *bytes = expected.get_bytes();
+  EXPECT_EQ(unit.written.front(), std::vector<uint8_t>(bytes, bytes + expected.get_length())) << request.to_string();
+}
+
 class ThermostatToHeatpump : public itp_test::ClockTest {
  protected:
   Unit heatpump_uart;
@@ -85,9 +100,39 @@ TEST_F(ThermostatToHeatpump, GetRequestReachesTheHeatpumpAndItsResponseComesBack
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
 
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   ASSERT_FALSE(thermostat_uart.written.empty()) << "nothing was sent back to the thermostat";
   EXPECT_EQ(thermostat_uart.written.front(), bytes_of(SETTINGS_RESPONSE));
+}
+
+TEST_F(ThermostatToHeatpump, OnlyThePaddingOfOrdinaryWallPollsIsRemoved) {
+  for (GetCommand command :
+       {GetCommand::SETTINGS, GetCommand::CURRENT_TEMP, GetCommand::ERROR_INFO, GetCommand::RUN_STATE}) {
+    RawPacket request(PacketType::GET_REQUEST, 16);
+    request.set_payload_byte(0, static_cast<uint8_t>(command));
+    RawPacket expected(PacketType::GET_REQUEST, 1);
+    expected.set_payload_byte(0, static_cast<uint8_t>(command));
+    expect_forwarded_get(request, expected);
+    for (uint8_t i = 1; i < 16; ++i) {
+      auto parameter = request;
+      parameter.set_payload_byte(i, 1);
+      expect_forwarded_get(parameter, parameter);
+    }
+  }
+}
+
+TEST_F(ThermostatToHeatpump, OtherCommandsHeadersAndLengthsReachTheUnitUnchanged) {
+  for (uint8_t command : {0x06, 0x15, 0x20, 0x22, 0xA9, 0xAB, 0xFF}) {
+    RawPacket request(PacketType::GET_REQUEST, 16);
+    request.set_payload_byte(0, command);
+    expect_forwarded_get(request, request);
+  }
+  auto variant = frame("[FC.42.01.31.10]02.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00 7A");
+  expect_forwarded_get(variant, variant);
+  RawPacket shorter(PacketType::GET_REQUEST, 15);
+  shorter.set_payload_byte(0, static_cast<uint8_t>(GetCommand::SETTINGS));
+  expect_forwarded_get(shorter, shorter);
+  expect_forwarded_get(frame(SHORT_SETTINGS_GET), frame(SHORT_SETTINGS_GET));
 }
 
 TEST_F(ThermostatToHeatpump, SuccessiveSetsAreAcknowledgedImmediatelyAndForwardedOnceInOrder) {
@@ -107,7 +152,7 @@ TEST_F(ThermostatToHeatpump, SuccessiveSetsAreAcknowledgedImmediatelyAndForwarde
   ASSERT_GE(sent.size(), 3U);
   EXPECT_EQ(sent[0], bytes_of(SETTINGS_SET_REQUEST));
   EXPECT_EQ(sent[1], std::vector<uint8_t>(second.get_bytes(), second.get_bytes() + second.get_length()));
-  EXPECT_EQ(sent[2], bytes_of(SETTINGS_GET_REQUEST));
+  EXPECT_EQ(sent[2], bytes_of(SHORT_SETTINGS_GET));
   ASSERT_EQ(thermostat_uart.written.size(), 3U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
 }
@@ -143,7 +188,7 @@ TEST_F(ThermostatToHeatpump, ARepeatGetsTheSameAnswerWithoutAnotherRoundTripOrRe
   now_ms += 1100;
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   ASSERT_EQ(thermostat_uart.written.size(), 3U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
 }
@@ -195,7 +240,7 @@ TEST_F(ThermostatToHeatpump, AWallWriteInvalidatesSettingsForBothReadersEvenIfTh
 
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   ASSERT_EQ(thermostat_uart.written.size(), 2U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
 }
@@ -210,7 +255,7 @@ TEST_F(ThermostatToHeatpump, AQueuedAdapterWriteIsNotOvertakenEvenIfItsAckIsLost
   ASSERT_FALSE(heatpump_uart.written.empty());
   EXPECT_EQ(heatpump_uart.written.front()[PACKET_HEADER_INDEX_PACKET_TYPE],
             static_cast<uint8_t>(PacketType::SET_REQUEST));
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   ASSERT_EQ(thermostat_uart.written.size(), 1U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
 }
@@ -220,13 +265,13 @@ TEST_F(ThermostatToHeatpump, AReadAheadOfAnAdapterWriteCannotAnswerTheNextGet) {
   thermostat.loop();
   ASSERT_TRUE(heatpump.send_command(ClimateCommand().power(false)));
   run_until_the_thermostat_is_answered();
-  ASSERT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  ASSERT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   heatpump_uart.written.clear();
   EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
   heatpump.loop();  // Send the queued SET after the first GET's response arrived.
   EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
-  EXPECT_TRUE(reached_the_heatpump(SETTINGS_GET_REQUEST));
+  EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
   EXPECT_EQ(thermostat_uart.written.size(), 2U);
 }

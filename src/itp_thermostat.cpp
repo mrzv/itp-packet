@@ -169,6 +169,25 @@ void Thermostat::write_raw_packet_(const RawPacket &packet_to_send) const {
   byte_provider_.write_array(packet_to_send.get_bytes(), packet_to_send.get_length());
 }
 
+// Compare with a complete padded request so neither parameters nor a different header are stripped.
+void Thermostat::compact_get_(RawPacket &request) {
+  const uint8_t command = request.get_command();
+  switch (static_cast<GetCommand>(command)) {
+    case GetCommand::SETTINGS:
+    case GetCommand::CURRENT_TEMP:
+    case GetCommand::ERROR_INFO:
+    case GetCommand::RUN_STATE:
+      if (request == RawPacket(PacketType::GET_REQUEST, 16).set_payload_byte(0, command)) {
+        // Use the same one-byte payload as our polls, saving 15 bytes (~69 ms at 2400 baud, 8E1).
+        request = RawPacket(PacketType::GET_REQUEST, 1);
+        request.set_payload_byte(0, command);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
 RawPacket Thermostat::adjust_mhk_temperature(RawPacket &raw_pkt) {
   // Set Remote
   if (raw_pkt.get_packet_type() == static_cast<uint8_t>(PacketType::SET_REQUEST) &&
