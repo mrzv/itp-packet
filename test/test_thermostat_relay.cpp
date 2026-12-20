@@ -213,18 +213,25 @@ TEST_F(ThermostatToHeatpump, AFullCommandQueueDoesNotDropAnAcknowledgedSet) {
 
 TEST_F(ThermostatToHeatpump, ARepeatGetsTheSameAnswerWithoutAnotherRoundTripOrRenewingItsAge) {
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
-  run_until_the_thermostat_is_answered();
+  thermostat.loop();
+  heatpump.loop();
+  heatpump.loop();  // Receive the settings at time zero.
   ASSERT_EQ(thermostat_uart.written.size(), 1U);
   heatpump_uart.written.clear();
 
-  now_ms += 2000;
+  now_ms = 3000;
+  EXPECT_TRUE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+  now_ms = 3001;
+  EXPECT_FALSE(state.check_heatpump_cache<SettingsGetResponsePacket>());
+
+  now_ms = 10000;
   thermostat_uart.push(GetRequestPacket::get_settings_instance().raw_packet());
   thermostat.loop();  // No heat pump loop or reply needed.
   ASSERT_EQ(thermostat_uart.written.size(), 2U);
   EXPECT_EQ(thermostat_uart.written.back(), bytes_of(SETTINGS_RESPONSE));
   EXPECT_TRUE(heatpump_uart.written.empty());
 
-  now_ms += 1100;
+  now_ms = 10001;
   thermostat_uart.push(frame(SETTINGS_GET_REQUEST));
   run_until_the_thermostat_is_answered();
   EXPECT_TRUE(reached_the_heatpump(SHORT_SETTINGS_GET));
